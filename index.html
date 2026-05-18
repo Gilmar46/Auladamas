@@ -1,0 +1,348 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>Damas Multiplayer Completo</title>
+    <style>
+        :root {
+            --board-size: min(92vw, 450px);
+            --cell-white: #e2e8f0;
+            --cell-black: #475569;
+        }
+
+        body {
+            font-family: sans-serif;
+            background-color: #1e293b;
+            color: #f8fafc;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            justify-content: center;
+            min-height: 100vh;
+            margin: 0;
+            padding: 10px;
+            box-sizing: border-box;
+        }
+
+        .controls {
+            margin-bottom: 10px;
+            text-align: center;
+            width: var(--board-size);
+        }
+
+        #status {
+            font-size: 1.1rem;
+            font-weight: bold;
+            margin-bottom: 5px;
+            color: #38bdf8;
+        }
+
+        #mode-indicator {
+            font-size: 0.85rem;
+            color: #fbbf24;
+            margin-bottom: 10px;
+        }
+
+        .btn-group {
+            display: flex;
+            gap: 8px;
+            justify-content: center;
+            margin-bottom: 10px;
+        }
+
+        button {
+            padding: 6px 12px;
+            border: none;
+            border-radius: 4px;
+            font-weight: bold;
+            cursor: pointer;
+            background-color: #cbd5e1;
+            color: #0f172a;
+        }
+
+        button.active {
+            background-color: #38bdf8;
+            color: white;
+        }
+
+        #board {
+            width: var(--board-size);
+            height: var(--board-size);
+            display: grid;
+            grid-template-columns: repeat(8, 1fr);
+            grid-template-rows: repeat(8, 1fr);
+            border: 4px solid #0f172a;
+            border-radius: 6px;
+            background-color: #0f172a;
+        }
+
+        .cell {
+            width: 100%;
+            height: 100%;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            position: relative;
+        }
+
+        .white-cell { background-color: var(--cell-white); }
+        .black-cell { background-color: var(--cell-black); }
+
+        .piece {
+            width: 75%;
+            height: 75%;
+            border-radius: 50%;
+            box-shadow: 0 4px 4px rgba(0,0,0,0.3);
+            z-index: 2;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            font-size: 1.5rem;
+            font-weight: bold;
+        }
+
+        .white-piece { background-color: #ffffff; border: 2px solid #94a3b8; color: #475569; }
+        .black-piece { background-color: #1e1b4b; border: 2px solid #0f172a; color: #f8fafc; }
+
+        .selected {
+            box-shadow: 0 0 0 4px #38bdf8, 0 4px 4px rgba(0,0,0,0.3) !important;
+        }
+
+        .valid-move::after {
+            content: '';
+            width: 30%;
+            height: 30%;
+            background-color: #22c55e;
+            border-radius: 50%;
+            position: absolute;
+            z-index: 3;
+        }
+    </style>
+</head>
+<body>
+
+    <div class="controls">
+        <div id="status">Seu Turno (Brancas)</div>
+        <div id="mode-indicator">Modo Atual: Carregando Interface...</div>
+        <div class="btn-group">
+            <button id="btn-white" class="active" onclick="mudarCor('white')">Brancas</button>
+            <button id="btn-black" onclick="mudarCor('black')">Pretas</button>
+            <button onclick="inicializarTabuleiroLocal()">Resetar</button>
+        </div>
+    </div>
+
+    <div id="board"></div>
+
+    <script>
+        let estadoTabuleiro = Array(64).fill(null); 
+        // Armazenará objetos: { cor: 'white'|'black', ehDama: true|false } ou null
+        let turnoAtual = 'white';
+        let minhaCor = 'white';
+        let indiceSelecionado = null;
+        let movimentosValidos = []; // Array de objetos: { alvo: index, capturado: index_ou_null }
+        let gameRef = null;
+        let usandoFirebase = false;
+
+        function inicializarTabuleiroLocal() {
+            estadoTabuleiro = Array(64).fill(null);
+            for (let i = 0; i < 64; i++) {
+                let linha = Math.floor(i / 8);
+                let coluna = i % 8;
+                if ((linha + coluna) % 2 !== 0) {
+                    if (linha < 3) estadoTabuleiro[i] = { cor: 'black', ehDama: false };
+                    if (linha > 4) estadoTabuleiro[i] = { cor: 'white', ehDama: false };
+                }
+            }
+            turnoAtual = 'white';
+            indiceSelecionado = null;
+            movimentosValidos = [];
+            renderizarDOM();
+
+            if (usandoFirebase && gameRef) {
+                gameRef.set({ board: estadoTabuleiro, turn: turnoAtual }).catch(e => console.log("Erro reset"));
+            }
+        }
+
+        function mudarCor(cor) {
+            minhaCor = cor;
+            document.getElementById('btn-white').classList.toggle('active', cor === 'white');
+            document.getElementById('btn-black').classList.toggle('active', cor === 'black');
+            indiceSelecionado = null;
+            movimentosValidos = [];
+            renderizarDOM();
+        }
+
+        window.cliqueNaCasa = function(index) {
+            let movimentoEncontrado = movimentosValidos.find(m => m.alvo === index);
+
+            // 1. Executar o Movimento ou Captura
+            if (movimentoEncontrado) {
+                let peca = estadoTabuleiro[indiceSelecionado];
+                
+                // Se comeu alguém, elimina a peça capturada do tabuleiro
+                if (movimentoEncontrado.capturado !== null) {
+                    estadoTabuleiro[movimentoEncontrado.capturado] = null;
+                }
+
+                // Move a peça para o destino
+                estadoTabuleiro[index] = peca;
+                estadoTabuleiro[indiceSelecionado] = null;
+
+                // Promoção para Dama
+                let linhaDestino = Math.floor(index / 8);
+                if ((peca.cor === 'white' && linhaDestino === 0) || (peca.cor === 'black' && linhaDestino === 7)) {
+                    peca.ehDama = true;
+                }
+
+                turnoAtual = (turnoAtual === 'white') ? 'black' : 'white';
+                indiceSelecionado = null;
+                movimentosValidos = [];
+                renderizarDOM();
+
+                if (usandoFirebase && gameRef) {
+                    gameRef.update({ board: estadoTabuleiro, turn: turnoAtual });
+                }
+                return;
+            }
+
+            // 2. Selecionar Peça e Calcular Movimentos Validos (comendo ou andando)
+            let pecaClick = estadoTabuleiro[index];
+            if (pecaClick && pecaClick.cor === minhaCor && turnoAtual === minhaCor) {
+                indiceSelecionado = index;
+                movimentosValidos = [];
+                
+                let linha = Math.floor(index / 8);
+                let coluna = index % 8;
+
+                // Definição de para onde a peça pode andar
+                let direcoesLinha = [];
+                if (pecaClick.ehDama) {
+                    direcoesLinha = [-1, 1]; // Damas andam para frente e para trás
+                } else {
+                    direcoesLinha = pecaClick.cor === 'white' ? [-1] : [1]; // Comuns apenas para frente
+                }
+
+                direcoesLinha.forEach(dl => {
+                    [-1, 1].forEach(dc => {
+                        let novaLinha = linha + dl;
+                        let novaColuna = coluna + dc;
+
+                        if (novaLinha >= 0 && novaLinha < 8 && novaColuna >= 0 && novaColuna < 8) {
+                            let idxAlvo = novaLinha * 8 + novaColuna;
+                            let pecaAlvo = estadoTabuleiro[idxAlvo];
+
+                            if (!pecaAlvo) {
+                                // Casa vazia: movimento normal
+                                movimentosValidos.push({ alvo: idxAlvo, capturado: null });
+                            } else if (pecaAlvo.cor !== pecaClick.cor) {
+                                // Peça adversária: checar possibilidade de comer (pular)
+                                let linhaPulo = novaLinha + dl;
+                                let colunaPulo = novaColuna + dc;
+
+                                if (linhaPulo >= 0 && linhaPulo < 8 && colunaPulo >= 0 && colunaPulo < 8) {
+                                    let idxPulo = linhaPulo * 8 + colunaPulo;
+                                    if (!estadoTabuleiro[idxPulo]) {
+                                        // Casa após o adversário está vazia: captura válida!
+                                        movimentosValidos.push({ alvo: idxPulo, capturado: idxAlvo });
+                                    }
+                                }
+                            }
+                        }
+                    });
+                });
+                renderizarDOM();
+            }
+        };
+
+        function renderizarDOM() {
+            const boardDiv = document.getElementById('board');
+            if (!boardDiv) return;
+            boardDiv.innerHTML = '';
+
+            const statusText = turnoAtual === 'white' ? 'Brancas' : 'Pretas';
+            const statusDiv = document.getElementById('status');
+            
+            if (statusDiv) {
+                statusDiv.innerText = (turnoAtual === minhaCor) ? `Seu Turno (${statusText})` : `Turno do Oponente (${statusText})`;
+                statusDiv.style.color = (turnoAtual === minhaCor) ? "#38bdf8" : "#94a3b8";
+            }
+
+            let indicesValidos = movimentosValidos.map(m => m.alvo);
+
+            for (let i = 0; i < 64; i++) {
+                let linha = Math.floor(i / 8);
+                let coluna = i % 8;
+                let ehCasaPreta = (linha + coluna) % 2 !== 0;
+
+                let cell = document.createElement('div');
+                cell.className = 'cell ' + (ehCasaPreta ? 'black-cell' : 'white-cell');
+                
+                if (ehCasaPreta) {
+                    cell.setAttribute('onclick', `window.cliqueNaCasa(${i})`);
+                }
+
+                let peca = estadoTabuleiro[i];
+                if (peca) {
+                    let pieceDiv = document.createElement('div');
+                    pieceDiv.className = `piece ${peca.cor}-piece`;
+                    if (indiceSelecionado === i) pieceDiv.className += ' selected';
+                    if (peca.ehDama) pieceDiv.innerText = '★'; // Estrela para identificar a Dama
+                    cell.appendChild(pieceDiv);
+                }
+
+                if (indicesValidos.includes(i)) {
+                    cell.className += ' valid-move';
+                }
+
+                boardDiv.appendChild(cell);
+            }
+        }
+
+        inicializarTabuleiroLocal();
+        document.getElementById('mode-indicator').innerText = "Modo Atual: Local Ativo. Conectando...";
+    </script>
+
+    <!-- FIREBASE INTEGRATION -->
+    <script src="https://www.gstatic.com/firebasejs/10.8.0/firebase-app-compat.js"></script>
+    <script src="https://www.gstatic.com/firebasejs/10.8.0/firebase-database-compat.js"></script>
+
+    <script>
+        try {
+            const firebaseConfig = {
+                apiKey: "AIzaSyBshiWEdjdWx3QkOGkhzsgvsl1j_Z0u7Og",
+                authDomain: "damass-667d0.firebaseapp.com",
+                projectId: "damass-667d0",
+                storageBucket: "damass-667d0.firebasestorage.app",
+                messagingSenderId: "713205990450",
+                appId: "1:713205990450:web:ce2b0f109abba9af1da82b",
+                databaseURL: "https://damass-667d0-default-rtdb.firebaseio.com/"
+            };
+
+            firebase.initializeApp(firebaseConfig);
+            gameRef = firebase.database().ref('games/sala_resiliente_v1');
+            
+            gameRef.on('value', (snapshot) => {
+                const data = snapshot.val();
+                usandoFirebase = true;
+                
+                if (data && data.board) {
+                    estadoTabuleiro = data.board;
+                    turnoAtual = data.turn;
+                    document.getElementById('mode-indicator').innerText = "Modo Atual: Sincronizado e Seguro (Online)";
+                    document.getElementById('mode-indicator').style.color = "#22c55e";
+                    renderizarDOM();
+                } else {
+                    gameRef.set({ board: estadoTabuleiro, turn: 'white' });
+                }
+            }, (error) => {
+                document.getElementById('mode-indicator').innerText = "Modo Atual: Local Seguro (Offline)";
+                document.getElementById('mode-indicator').style.color = "#fbbf24";
+            });
+        } catch (e) {
+            document.getElementById('mode-indicator').innerText = "Modo Atual: Local (Offline)";
+            document.getElementById('mode-indicator').style.color = "#fbbf24";
+        }
+    </script>
+</body>
+</html>
